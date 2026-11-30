@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thăm nhà bà</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #fff; font-family: "Baloo 2", "Nunito", system-ui, sans-serif; }
+  /* crop main.jpg to 712px tall: drops the cut-off text under the frame */
+  .stage { position: relative; width: min(100vw, 100vh * 1290 / 712); aspect-ratio: 1290 / 712;
+           background: url(main.jpg) top / 100% auto no-repeat; user-select: none; touch-action: none; }
+  .box { position: absolute; }
+  .card { border-radius: 10px; overflow: hidden; cursor: grab; border: 4px solid #ffb21f;
+          box-shadow: 0 3px 8px rgba(0,0,0,.25); background: #fff; transition: transform .25s; }
+  .card img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+  .card.dragging { cursor: grabbing; transition: none; z-index: 10; transform: scale(1.06); }
+  .card.placed { cursor: default; border-color: #4caf50; }
+  .card.shake { animation: shake .4s; }
+  @keyframes shake { 25% { translate: -8px 0 } 75% { translate: 8px 0 } }
+  .tray { background: #fcf3e2; border: 4px solid #ffb21f; border-radius: 12px; box-shadow: inset 0 0 0 4px #fcf3e2, inset 0 0 0 6px #f5b04a; }
+  .slot.hover { outline: 4px solid #e91e63; border-radius: 14px; }
+  .score { background: #ffd2e6; color: #b0124f; font-weight: 800; display: grid; place-items: center; font-size: calc(var(--u) * 26); }
+  /* grass-coloured fill with soft edges, hides the screenshot's grey share button */
+  .patch { --f: calc(var(--u) * 6); background: linear-gradient(#acde5a, #9ed252 45%, #4f9a25);
+           mask-image: linear-gradient(to right, transparent, #000 var(--f), #000 calc(100% - var(--f)), transparent),
+                       linear-gradient(transparent, #000 var(--f), #000 calc(100% - var(--f)), transparent);
+           mask-composite: intersect; }
+  .replay-icon { border-radius: 50%; background: radial-gradient(circle at 50% 35%, #ffd84d, #f7a000); border: calc(var(--u) * 4) solid #ffe9a0;
+                 box-shadow: 0 2px 4px rgba(0,0,0,.25); color: #fff; font-weight: 900; font-size: calc(var(--u) * 52);
+                 display: grid; place-items: center; line-height: 1; }
+  .replay { background: none; border: 0; padding: 0; cursor: pointer; border-radius: 20px; }
+  .fw { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 25; }
+  .win { position: absolute; display: none; place-items: center; background: rgba(0,0,0,.45); border-radius: calc(var(--u) * 40); z-index: 20; }
+  .win.show { display: grid; }
+  .win div { background: #fff8e7; border: 6px solid #ffb21f; border-radius: 24px; padding: 4% 7%; text-align: center;
+             color: #d81b60; font-weight: 800; font-size: calc(var(--u) * 44); }
+  .win button { margin-top: 4%; font: inherit; font-size: calc(var(--u) * 28); color: #fff; background: #f08a00; border: 0; border-radius: 30px; padding: 2% 8%; cursor: pointer; }
+</style>
+</head>
+<body>
+<div class="stage" id="stage">
+  <div class="box score" id="score">0/4</div>
+  <div class="box patch" id="patch"></div>
+  <div class="box replay-icon" id="replayIcon">↻</div>
+  <!-- clickable area over the icon + the "Chơi lại" label baked into main.jpg -->
+  <button class="box replay" id="replay" aria-label="Chơi lại"></button>
+  <div class="win" id="win"><div>🎉 Giỏi quá! 🎉<br>Bé đã xếp đúng hết rồi!<br><button id="again">Chơi lại</button></div></div>
+  <canvas class="fw" id="fw"></canvas>
+</div>
+
+<script>
+// Pictures in the tray; any picture may go in any empty slot.
+const STEPS = ['1.jpg', '2.jpg', '3.jpg', '4.jpg'];
+// Pixel rects measured on main.jpg (1290 wide, cropped to 712 tall): [x, y, w, h]
+const W = 1290, H = 712;
+const SLOTS = [[270, 258, 178, 164], [461, 258, 178, 164], [651, 258, 178, 164], [841, 258, 180, 164]]; // below the number badges
+const TRAY  = [[175, 457, 232, 207], [412, 457, 234, 207], [649, 457, 235, 207], [886, 457, 235, 207]];
+
+const stage = document.getElementById('stage');
+const scoreEl = document.getElementById('score');
+const win = document.getElementById('win');
+
+function place(el, [x, y, w, h]) {
+  Object.assign(el.style, { left: x / W * 100 + '%', top: y / H * 100 + '%', width: w / W * 100 + '%', height: h / H * 100 + '%' });
+}
+place(scoreEl, [1138, 64, 80, 44]);
+place(document.getElementById('patch'), [1114, 537, 75, 120]);
+place(win, [48, 38, 1194, 670]); // the rounded game frame inside main.jpg
+place(document.getElementById('replayIcon'), [1146, 587, 82, 82]);
+place(document.getElementById('replay'), [1134, 584, 102, 110]);
+const fit = () => stage.style.setProperty('--u', stage.clientWidth / W + 'px');
+addEventListener('resize', fit); fit();
+
+// Blank out the 4 pictures baked into main.jpg's tray
+TRAY.forEach(r => { const t = document.createElement('div'); t.className = 'box tray'; place(t, r); stage.prepend(t); });
+const slotEls = SLOTS.map(r => { const s = document.createElement('div'); s.className = 'box slot'; place(s, r); stage.prepend(s); return s; });
+let filled, cards = [];
+
+function newGame() {
+  cards.forEach(c => c.remove());
+  filled = [false, false, false, false];
+  scoreEl.textContent = '0/4';
+  win.classList.remove('show');
+  fwUntil = 0; parts = [];
+  const order = STEPS.map((src, i) => i).sort(() => Math.random() - .5);
+  cards = order.map((i, t) => {
+    const c = document.createElement('div');
+    c.className = 'box card';
+    c.dataset.src = STEPS[i];
+    c.dataset.home = t;
+    c.innerHTML = `<img src="${STEPS[i]}" alt="Tranh ${i + 1}">`;
+    place(c, TRAY[t]);
+    c.addEventListener('pointerdown', e => drag(c, e));
+    stage.append(c);
+    return c;
+  });
+}
+
+function slotAt(x, y) {
+  return slotEls.findIndex(s => { const r = s.getBoundingClientRect(); return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; });
+}
+
+function drag(card, e) {
+  if (card.classList.contains('placed')) return;
+  card.setPointerCapture(e.pointerId);
+  card.classList.add('dragging');
+  const sx = e.clientX, sy = e.clientY;
+  let over = -1;
+  card.onpointermove = m => {
+    card.style.translate = `${m.clientX - sx}px ${m.clientY - sy}px`;
+    slotEls[over]?.classList.remove('hover');
+    over = slotAt(m.clientX, m.clientY);
+    slotEls[over]?.classList.add('hover');
+  };
+  card.onpointerup = card.onpointercancel = () => {
+    card.onpointermove = card.onpointerup = card.onpointercancel = null;
+    card.classList.remove('dragging');
+    card.style.translate = '';
+    slotEls[over]?.classList.remove('hover');
+    if (over < 0) return;
+    if (!filled[over]) {
+      filled[over] = true;
+      card.classList.add('placed');
+      place(card, SLOTS[over]);
+      const n = filled.filter(Boolean).length;
+      scoreEl.textContent = n + '/4';
+      if (n === 4) setTimeout(() => { win.classList.add('show'); fireworks(); }, 400);
+    } else {
+      card.classList.add('shake');
+      card.addEventListener('animationend', () => card.classList.remove('shake'), { once: true });
+    }
+  };
+}
+
+// Fireworks: random bursts of falling, fading sparks for ~4s
+const fw = document.getElementById('fw'), ctx = fw.getContext('2d');
+let parts = [], fwUntil = 0, fwRunning = false;
+function burst() {
+  const k = fw.width / 900, x = fw.width * (.15 + Math.random() * .7), y = fw.height * (.1 + Math.random() * .4), hue = Math.random() * 360;
+  for (let i = 0; i < 70; i++) {
+    const a = Math.PI * 2 * i / 70, s = (2 + Math.random() * 3) * k;
+    parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 1, r: 2.5 * k, c: `hsl(${hue + Math.random() * 50}, 100%, 60%)` });
+  }
+}
+function tick(t) {
+  if (t < fwUntil && Math.random() < .07) burst();
+  ctx.clearRect(0, 0, fw.width, fw.height);
+  parts = parts.filter(p => (p.life -= .012) > 0);
+  for (const p of parts) {
+    p.x += p.vx; p.y += p.vy; p.vy += .05 * p.r; p.vx *= .98;
+    ctx.globalAlpha = p.life; ctx.fillStyle = p.c;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7); ctx.fill();
+  }
+  fwRunning = parts.length > 0 || t < fwUntil;
+  if (fwRunning) requestAnimationFrame(tick); else ctx.clearRect(0, 0, fw.width, fw.height);
+}
+function fireworks() {
+  fw.width = stage.clientWidth; fw.height = stage.clientHeight;
+  fwUntil = performance.now() + 4000;
+  burst(); burst();
+  if (!fwRunning) { fwRunning = true; requestAnimationFrame(tick); }
+}
+
+document.getElementById('replay').onclick = newGame;
+document.getElementById('again').onclick = newGame;
+newGame();
+</script>
+</body>
+</html>
